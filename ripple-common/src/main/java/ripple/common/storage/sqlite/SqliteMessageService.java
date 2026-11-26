@@ -61,12 +61,13 @@ public class SqliteMessageService implements MessageService {
         try {
             Connection connection = this.getStorage().getConnection();
             String sql = "SELECT * FROM [message] WHERE [uuid] = ?;";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            statement.setString(1, messageUuid.toString());
-            ResultSet resultSet = statement.executeQuery();
-            boolean ret = resultSet.next();
-            resultSet.close();
-            return ret;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, messageUuid.toString());
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    boolean ret = resultSet.next();
+                    return ret;
+                }
+            }
         } catch (SQLException exception) {
             exception.printStackTrace();
             return false;
@@ -84,17 +85,18 @@ public class SqliteMessageService implements MessageService {
                     "([uuid], [item_application_name], [item_key], " +
                     "[message_type], [new_value], [last_update], [last_update_id]) " +
                     "VALUES (?,?,?,?,?,?,?);";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            int i = 1;
-            statement.setString(i++, updateMessage.getUuid().toString());
-            statement.setString(i++, updateMessage.getApplicationName());
-            statement.setString(i++, updateMessage.getKey());
-            statement.setString(i++, updateMessage.getType());
-            statement.setString(i++, updateMessage.getValue());
-            statement.setLong(i++, updateMessage.getLastUpdate().getTime());
-            statement.setInt(i, updateMessage.getLastUpdateServerId());
-            int count = statement.executeUpdate();
-            return count == 1;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                int i = 1;
+                statement.setString(i++, updateMessage.getUuid().toString());
+                statement.setString(i++, updateMessage.getApplicationName());
+                statement.setString(i++, updateMessage.getKey());
+                statement.setString(i++, updateMessage.getType());
+                statement.setString(i++, updateMessage.getValue());
+                statement.setLong(i++, updateMessage.getLastUpdate().getTime());
+                statement.setInt(i, updateMessage.getLastUpdateServerId());
+                int count = statement.executeUpdate();
+                return count == 1;
+            }
         } catch (SQLException exception) {
             exception.printStackTrace();
             return false;
@@ -112,16 +114,17 @@ public class SqliteMessageService implements MessageService {
                     "([uuid], [item_application_name], [item_key], " +
                     "[message_type], [last_update], [last_update_id]) " +
                     "VALUES (?,?,?,?,?,?);";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            int i = 1;
-            statement.setString(i++, deleteMessage.getUuid().toString());
-            statement.setString(i++, deleteMessage.getApplicationName());
-            statement.setString(i++, deleteMessage.getKey());
-            statement.setString(i++, deleteMessage.getType());
-            statement.setLong(i++, deleteMessage.getLastUpdate().getTime());
-            statement.setInt(i, deleteMessage.getLastUpdateServerId());
-            int count = statement.executeUpdate();
-            return count == 1;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                int i = 1;
+                statement.setString(i++, deleteMessage.getUuid().toString());
+                statement.setString(i++, deleteMessage.getApplicationName());
+                statement.setString(i++, deleteMessage.getKey());
+                statement.setString(i++, deleteMessage.getType());
+                statement.setLong(i++, deleteMessage.getLastUpdate().getTime());
+                statement.setInt(i, deleteMessage.getLastUpdateServerId());
+                int count = statement.executeUpdate();
+                return count == 1;
+            }
         } catch (SQLException exception) {
             exception.printStackTrace();
             return false;
@@ -140,19 +143,20 @@ public class SqliteMessageService implements MessageService {
                     ", [base_message_uuid], [atomic_operation], [new_value]" +
                     ", [last_update], [last_update_id]) " +
                     "VALUES (?,?,?,?,?, ?, ?, ?,?);";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            int i = 1;
-            statement.setString(i++, incrementalUpdateMessage.getUuid().toString());
-            statement.setString(i++, incrementalUpdateMessage.getApplicationName());
-            statement.setString(i++, incrementalUpdateMessage.getKey());
-            statement.setString(i++, incrementalUpdateMessage.getType());
-            statement.setString(i++, incrementalUpdateMessage.getBaseMessageUuid().toString());
-            statement.setString(i++, incrementalUpdateMessage.getAtomicOperation());
-            statement.setString(i++, incrementalUpdateMessage.getValue());
-            statement.setLong(i++, incrementalUpdateMessage.getLastUpdate().getTime());
-            statement.setInt(i, incrementalUpdateMessage.getLastUpdateServerId());
-            int count = statement.executeUpdate();
-            return count == 1;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                int i = 1;
+                statement.setString(i++, incrementalUpdateMessage.getUuid().toString());
+                statement.setString(i++, incrementalUpdateMessage.getApplicationName());
+                statement.setString(i++, incrementalUpdateMessage.getKey());
+                statement.setString(i++, incrementalUpdateMessage.getType());
+                statement.setString(i++, incrementalUpdateMessage.getBaseMessageUuid().toString());
+                statement.setString(i++, incrementalUpdateMessage.getAtomicOperation());
+                statement.setString(i++, incrementalUpdateMessage.getValue());
+                statement.setLong(i++, incrementalUpdateMessage.getLastUpdate().getTime());
+                statement.setInt(i, incrementalUpdateMessage.getLastUpdateServerId());
+                int count = statement.executeUpdate();
+                return count == 1;
+            }
         } catch (SQLException exception) {
             exception.printStackTrace();
             return false;
@@ -164,15 +168,16 @@ public class SqliteMessageService implements MessageService {
         try {
             Connection connection = this.getStorage().getConnection();
             String sql = "SELECT * FROM [message] WHERE [uuid] = ?;";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            statement.setString(1, messageUuid.toString());
-            ResultSet resultSet = statement.executeQuery();
-            AbstractMessage message = null;
-            if (resultSet.next()) {
-                message = (this.parseMessage(resultSet));
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, messageUuid.toString());
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    AbstractMessage message = null;
+                    if (resultSet.next()) {
+                        message = (this.parseMessage(resultSet));
+                    }
+                    return message;
+                }
             }
-            resultSet.close();
-            return message;
         } catch (SQLException exception) {
             exception.printStackTrace();
             return null;
@@ -187,16 +192,17 @@ public class SqliteMessageService implements MessageService {
         try {
             Connection connection = this.getStorage().getConnection();
             String sql = "SELECT * FROM [message] WHERE [item_application_name] = ? AND [item_key] = ?;";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            statement.setString(1, applicationName);
-            statement.setString(2, key);
-            ResultSet resultSet = statement.executeQuery();
-            List<AbstractMessage> ret = new ArrayList<>();
-            while (resultSet.next()) {
-                ret.add(this.parseMessage(resultSet));
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, applicationName);
+                statement.setString(2, key);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    List<AbstractMessage> ret = new ArrayList<>();
+                    while (resultSet.next()) {
+                        ret.add(this.parseMessage(resultSet));
+                    }
+                    return ret;
+                }
             }
-            resultSet.close();
-            return ret;
         } catch (SQLException exception) {
             exception.printStackTrace();
             return null;

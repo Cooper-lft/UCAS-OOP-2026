@@ -104,8 +104,7 @@ public class SqliteStorage implements Storage {
     }
 
     private void initTables() {
-        try {
-            Statement statement = this.getConnection().createStatement();
+        try (Statement statement = this.getConnection().createStatement()) {
             statement.execute("PRAGMA foreign_keys = ON;");
 
             // Item: application_name, item_key

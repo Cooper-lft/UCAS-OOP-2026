@@ -47,18 +47,19 @@ public class SqliteItemService implements ItemService {
 
             Connection connection = this.getStorage().getConnection();
             String sql = "SELECT * FROM [item] WHERE [application_name] = ? AND [key] = ?;";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            statement.setString(1, applicationName);
-            statement.setString(2, key);
-            ResultSet resultSet = statement.executeQuery();
-            Item item = null;
-            if (resultSet.next()) {
-                item = new Item(
-                        resultSet.getString("application_name")
-                        , resultSet.getString("key"));
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, applicationName);
+                statement.setString(2, key);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    Item item = null;
+                    if (resultSet.next()) {
+                        item = new Item(
+                                resultSet.getString("application_name")
+                                , resultSet.getString("key"));
+                    }
+                    return item;
+                }
             }
-            resultSet.close();
-            return item;
         } catch (SQLException exception) {
             exception.printStackTrace();
             return null;
@@ -70,17 +71,18 @@ public class SqliteItemService implements ItemService {
         try {
             Connection connection = this.getStorage().getConnection();
             String sql = "SELECT * FROM [item];";
-            Statement statement = connection.createStatement();
-            ResultSet resultSet = statement.executeQuery(sql);
             List<Item> ret = new ArrayList<>();
-            while (resultSet.next()) {
-                Item item = new Item(
-                        resultSet.getString("application_name")
-                        , resultSet.getString("key"));
-                ret.add(item);
-            }
-            resultSet.close();
+            try (Statement statement = connection.createStatement()) {
+                try (ResultSet resultSet = statement.executeQuery(sql)) {
+                    while (resultSet.next()) {
+                        Item item = new Item(
+                                resultSet.getString("application_name")
+                                , resultSet.getString("key"));
+                        ret.add(item);
+                    }
 
+                }
+            }
             // TODO: Is it necessary to trigger recycling here
             for (Item item : ret) {
                 this.getStorage().getRecycleStrategy().recycle(item.getApplicationName(), item.getKey());
@@ -102,11 +104,12 @@ public class SqliteItemService implements ItemService {
         try {
             Connection connection = this.getStorage().getConnection();
             String sql = "INSERT INTO [item] ([application_name], [key]) VALUES (?,?);";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            statement.setString(1, applicationName);
-            statement.setString(2, key);
-            int count = statement.executeUpdate();
-            return count == 1;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, applicationName);
+                statement.setString(2, key);
+                int count = statement.executeUpdate();
+                return count == 1;
+            }
         } catch (SQLException exception) {
             exception.printStackTrace();
             return false;

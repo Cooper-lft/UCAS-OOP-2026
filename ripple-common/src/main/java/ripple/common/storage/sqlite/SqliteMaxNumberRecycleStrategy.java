@@ -54,47 +54,50 @@ public class SqliteMaxNumberRecycleStrategy implements RecycleStrategy {
         try {
             Connection connection = this.getStorage().getConnection();
             String sql = "SELECT * FROM [message] WHERE [item_application_name] = ? AND [item_key] = ?;";
-            PreparedStatement statement = connection.prepareStatement(sql);
-            statement.setString(1, applicationName);
-            statement.setString(2, key);
-            ResultSet resultSet = statement.executeQuery();
             Set<UUID> before = new HashSet<>();
-            while (resultSet.next()) {
-                before.add(UUID.fromString(resultSet.getString("uuid")));
-            }
-            resultSet.close();
-
-            connection = this.getStorage().getConnection();
-            sql = "SELECT * FROM [message] WHERE [item_application_name] = ? AND [item_key] = ? ORDER BY [last_update] DESC LIMIT ?;";
-            statement = connection.prepareStatement(sql);
-            statement.setString(1, applicationName);
-            statement.setString(2, key);
-            statement.setInt(3, this.getMaxNumberOfMessages());
-            resultSet = statement.executeQuery();
-            Date lastUpdate = null;
-            while (resultSet.next()) {
-                lastUpdate = new Date(resultSet.getLong("last_update"));
-            }
-            resultSet.close();
-            if (lastUpdate != null) {
-                sql = "DELETE FROM [message] WHERE [item_application_name] = ? AND [item_key] = ? AND [last_update] < ?";
-                statement = connection.prepareStatement(sql);
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setString(1, applicationName);
                 statement.setString(2, key);
-                statement.setLong(3, lastUpdate.getTime());
-                statement.executeUpdate();
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    while (resultSet.next()) {
+                        before.add(UUID.fromString(resultSet.getString("uuid")));
+                    }
+                }
+            }
+
+            sql = "SELECT * FROM [message] WHERE [item_application_name] = ? AND [item_key] = ? ORDER BY [last_update] DESC LIMIT ?;";
+            Date lastUpdate = null;
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, applicationName);
+                statement.setString(2, key);
+                statement.setInt(3, this.getMaxNumberOfMessages());
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    while (resultSet.next()) {
+                        lastUpdate = new Date(resultSet.getLong("last_update"));
+                    }
+                }
+            }
+            if (lastUpdate != null) {
+                sql = "DELETE FROM [message] WHERE [item_application_name] = ? AND [item_key] = ? AND [last_update] < ?";
+                try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                    statement.setString(1, applicationName);
+                    statement.setString(2, key);
+                    statement.setLong(3, lastUpdate.getTime());
+                    statement.executeUpdate();
+                }
             }
 
             sql = "SELECT * FROM [message] WHERE [item_application_name] = ? AND [item_key] = ?;";
-            statement = connection.prepareStatement(sql);
-            statement.setString(1, applicationName);
-            statement.setString(2, key);
-            resultSet = statement.executeQuery();
             Set<UUID> after = new HashSet<>();
-            while (resultSet.next()) {
-                after.add(UUID.fromString(resultSet.getString("uuid")));
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, applicationName);
+                statement.setString(2, key);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    while (resultSet.next()) {
+                        after.add(UUID.fromString(resultSet.getString("uuid")));
+                    }
+                }
             }
-            resultSet.close();
 
             for (UUID messageUuid : before) {
                 if (!after.contains(messageUuid)) {
