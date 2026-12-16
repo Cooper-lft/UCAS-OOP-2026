@@ -1,3 +1,5 @@
+// SQLite 资源生命周期测试。通过真实驱动检查各项操作结束后是否仍有未关闭的语句。
+
 package ripple.common.storage.sqlite;
 
 import org.junit.After;
@@ -18,9 +20,16 @@ import static org.junit.Assert.*;
 public class SqliteResourceLifecycleTest {
     private SqliteStorage storage;
 
+    /** 为每个测试创建独立的内存数据库。 */
+    /** 测试结束后关闭存储实例，释放数据库连接。 */
     @Before public void open() { storage = new SqliteStorage(":memory:", 10); }
     @After public void close() { storage.close(); }
 
+    /**
+     * 检查驱动登记的未关闭语句数是否为零。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     private void assertReleased() throws Exception {
         assertFalse("A storage operation must not close the shared connection", storage.getConnection().isClosed());
         DB db = ((SQLiteConnection) storage.getConnection()).getDatabase();
@@ -29,6 +38,12 @@ public class SqliteResourceLifecycleTest {
         assertEquals("Unclosed SQLite statement handles", 0, ((Set<?>) field.get(db)).size());
     }
 
+    /**
+     * 写入指定时间的更新消息，便于区分同一配置的不同历史记录。
+     *
+     * @param time 消息更新时间，单位为毫秒
+     * @return 已写入的更新消息
+     */
     private UpdateMessage seed(long time) {
         storage.getItemService().newItem("app", "key");
         UpdateMessage message = new UpdateMessage("app", "key", "value-" + time, new Date(time), 1);
@@ -36,8 +51,18 @@ public class SqliteResourceLifecycleTest {
         return message;
     }
 
+    /**
+     * 检查初始化数据库后建表语句已关闭。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void initializationReleasesTableStatement() throws Exception { assertReleased(); }
 
+    /**
+     * 检查 ACK 的增删改查和查询不到记录时都能释放资源。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void ackCrudAndMissingRowsReleaseResources() throws Exception {
         UpdateMessage message = seed(1000);
         UUID id = message.getUuid();
@@ -55,6 +80,11 @@ public class SqliteResourceLifecycleTest {
         assertReleased();
     }
 
+    /**
+     * 反复查询数据库，检查未关闭的语句数量是否累积。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void repeatedQueriesDoNotAccumulateHandles() throws Exception {
         UpdateMessage message = seed(1000);
         assertTrue(storage.getAckService().initAck(message.getUuid(), Arrays.asList(1, 2, 3)));
@@ -70,6 +100,11 @@ public class SqliteResourceLifecycleTest {
         assertReleased();
     }
 
+    /**
+     * 检查读取配置项和提前返回时，语句已释放且共享连接仍可使用。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void itemReadsAndEarlyReturnsKeepConnectionOpen() throws Exception {
         assertTrue(storage.getItemService().newItem("app", "key"));
         assertFalse(storage.getItemService().newItem("app", "key"));
@@ -81,6 +116,11 @@ public class SqliteResourceLifecycleTest {
         assertReleased();
     }
 
+    /**
+     * 检查不同类型的消息写入后均能读回，并且查询资源已释放。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void allMessageVariantsRemainReadableAndReleaseResources() throws Exception {
         UpdateMessage update = seed(1000);
         IncrementalUpdateMessage incremental = new IncrementalUpdateMessage("app", "key", update.getUuid(),
@@ -96,6 +136,11 @@ public class SqliteResourceLifecycleTest {
         assertReleased();
     }
 
+    /**
+     * 检查回收操作保留最新消息，同时级联删除旧消息对应的 ACK。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void recyclingPreservesNewestMessagesAndCascadeDeletesAck() throws Exception {
         List<UpdateMessage> messages = new ArrayList<>();
         for (int i = 1; i <= 4; i++) {
@@ -113,6 +158,11 @@ public class SqliteResourceLifecycleTest {
         assertReleased();
     }
 
+    /**
+     * 检查参数绑定失败或违反数据库约束时语句仍会关闭。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void failedBindingAndConstraintViolationsReleaseStatements() throws Exception {
         assertNull(storage.getAckService().getAck(null));
         assertFalse(storage.getItemService().newItem("app", null));
@@ -121,6 +171,11 @@ public class SqliteResourceLifecycleTest {
         assertReleased();
     }
 
+    /**
+     * 检查解析 ACK 数据失败后，结果集和语句都已关闭。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void ackParsingExceptionReleasesResultAndStatement() throws Exception {
         UpdateMessage message = seed(1000);
         try (PreparedStatement statement = storage.getConnection().prepareStatement(
@@ -133,6 +188,11 @@ public class SqliteResourceLifecycleTest {
         assertReleased();
     }
 
+    /**
+     * 检查解析消息时即使抛出运行时异常，查询资源也能释放。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void uncheckedMessageParsingExceptionAlsoReleasesResources() throws Exception {
         UpdateMessage message = seed(1000);
         try (PreparedStatement statement = storage.getConnection().prepareStatement(
@@ -148,6 +208,11 @@ public class SqliteResourceLifecycleTest {
         }
     }
 
+    /**
+     * 检查多个线程共用连接读取数据时，各自的查询语句均能正常释放。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void concurrentReadersUseIndependentStatementsOnSharedConnection() throws Exception {
         final UpdateMessage message = seed(1000);
         storage.getAckService().initAck(message.getUuid(), Arrays.asList(1, 2, 3));

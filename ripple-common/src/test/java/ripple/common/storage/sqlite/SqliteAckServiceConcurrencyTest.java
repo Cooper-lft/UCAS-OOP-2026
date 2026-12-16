@@ -1,3 +1,5 @@
+// ACK 服务并发测试。检查多个线程更新同一条 SQLite 记录时是否遗漏确认信息。
+
 package ripple.common.storage.sqlite;
 
 import org.junit.Test;
@@ -19,6 +21,7 @@ import java.util.concurrent.locks.LockSupport;
 import static org.junit.Assert.*;
 
 public class SqliteAckServiceConcurrencyTest {
+    /** 检查初始化、记录和删除 ACK 时传入空 UUID 仍会抛出空指针异常。 */
     @Test
     public void nullWriterUuidRetainsTheExistingArgumentContract() {
         SqliteAckService service = new SqliteAckService(null, new AckLockManager());
@@ -27,12 +30,23 @@ public class SqliteAckServiceConcurrencyTest {
         assertThrows(NullPointerException.class, () -> service.removeAck(null));
     }
 
+    /**
+     * 分别用动态锁和分段锁测试并发更新，检查所有节点的确认信息是否保留。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test
     public void concurrentReadModifyWritePreservesAllAcknowledgements() throws Exception {
         verifyAllAcknowledgements(new AckLockManager());
         verifyAllAcknowledgements(new StripedAckLockPolicy(64));
     }
 
+    /**
+     * 让多个线程向同一条 ACK 记录写入各自的节点编号，再核对确认集合和锁数量。
+     *
+     * @param policy 本次测试使用的锁策略
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     private void verifyAllAcknowledgements(AckLockPolicy policy) throws Exception {
         SqliteStorage storage = new SqliteStorage(":memory:", 3);
         ExecutorService pool = Executors.newFixedThreadPool(8);
@@ -67,6 +81,7 @@ public class SqliteAckServiceConcurrencyTest {
         }
     }
 
+    /** 检查 SQL 执行失败或找不到记录时，动态锁表中没有残留条目。 */
     @Test
     public void failedSqlAndMissingRecordLeaveNoDynamicEntries() {
         SqliteStorage storage = new SqliteStorage(":memory:", 3);
@@ -84,6 +99,11 @@ public class SqliteAckServiceConcurrencyTest {
         }
     }
 
+    /**
+     * 检查等待锁时被中断的调用会恢复中断标志，并保持原有 ACK 记录不变。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test
     public void interruptedServiceCallRestoresFlagAndLeavesRecordUntouched() throws Exception {
         SqliteStorage storage = new SqliteStorage(":memory:", 3);
@@ -119,6 +139,12 @@ public class SqliteAckServiceConcurrencyTest {
         }
     }
 
+    /**
+     * 写入一条供 ACK 测试关联的更新消息。
+     *
+     * @param storage 测试使用的 SQLite 存储实例
+     * @return 写入消息的 UUID
+     */
     private UUID seedMessage(SqliteStorage storage) {
         assertTrue(storage.getItemService().newItem("ack-test", "key"));
         UpdateMessage message = new UpdateMessage("ack-test", "key", "value", new Date(), 1);

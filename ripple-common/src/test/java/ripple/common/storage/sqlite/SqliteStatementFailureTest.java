@@ -1,3 +1,5 @@
+// JDBC 故障测试。通过代理模拟执行或关闭时的异常，检查真实 SQLite 语句是否被释放。
+
 package ripple.common.storage.sqlite;
 
 import org.junit.Test;
@@ -19,6 +21,11 @@ import static org.junit.Assert.*;
 public class SqliteStatementFailureTest {
     enum Fault { BEFORE_EXECUTE, AFTER_EXECUTE, STATEMENT_CLOSE, RESULT_CLOSE }
 
+    /**
+     * 为每个语句创建位置列出适用的故障。只有查询操作才测试关闭结果集时的异常。
+     *
+     * @return 每组参数依次为类名、方法名、语句序号、是否查询和故障类型
+     */
     @Parameterized.Parameters(name = "{0}.{1}#{2}/{4}")
     public static Collection<Object[]> cases() {
         Object[][] sites = {
@@ -62,21 +69,51 @@ public class SqliteStatementFailureTest {
     private final UUID existing = new UUID(1, 4);
     private final UUID fresh = new UUID(2, 5);
 
+    /**
+     * 指定本次测试在哪条语句上模拟异常。
+     *
+     * @param owner 创建语句的类名
+     * @param method 创建语句的方法名
+     * @param occurrence 方法内第几次创建语句，从 1 开始
+     * @param query 该语句是否执行查询
+     * @param fault 要模拟的异常发生时机
+     */
     public SqliteStatementFailureTest(String owner, String method, int occurrence, boolean query, Fault fault) {
         this.owner = owner; this.method = method; this.occurrence = occurrence;
         this.query = query; this.fault = fault;
     }
 
+    /**
+     * 通过反射调用真实 JDBC 对象的方法，并将原始异常传给调用方。
+     *
+     * @param delegate 实际执行方法的对象
+     * @param called 被代理的方法
+     * @param arguments 调用参数
+     * @return 真实方法的返回值，方法无返回值时为 null
+     * @throws Throwable 反射调用失败或真实方法抛出的异常
+     */
     private static Object invokeReal(Object delegate, Method called, Object[] arguments) throws Throwable {
         try { return called.invoke(delegate, arguments); }
         catch (InvocationTargetException exception) { throw exception.getCause(); }
     }
 
+    /**
+     * 记录测试确实触发了故障，并构造包含出错位置的异常。
+     *
+     * @return 供代理抛出的数据库异常
+     */
     private SQLException failure() {
         injected = true;
         return new SQLException("Injected " + fault + " at " + owner + "." + method + "#" + occurrence);
     }
 
+    /**
+     * 为语句创建代理，在执行前后或实际关闭资源后模拟异常。
+     *
+     * @param real 驱动创建的真实语句
+     * @param api 代理需要实现的 JDBC 语句接口
+     * @return 可以按指定时机抛出异常的语句代理
+     */
     private Object wrapStatement(final Statement real, Class<?> api) {
         return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{api}, (proxy, called, args) -> {
             boolean executes = called.getName().startsWith("execute");
@@ -97,6 +134,12 @@ public class SqliteStatementFailureTest {
         });
     }
 
+    /**
+     * 拦截语句创建调用，只为指定方法中指定序号的语句添加故障。
+     *
+     * @param raw 原始数据库连接
+     * @return 用于替换测试存储连接的代理
+     */
     private Connection wrapConnection(final Connection raw) {
         return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Connection.class},
                 (proxy, called, args) -> {
@@ -119,12 +162,25 @@ public class SqliteStatementFailureTest {
                 });
     }
 
+    /**
+     * 读取 SQLite 驱动内部登记的语句数量。
+     *
+     * @param raw 未经代理包装的 SQLite 连接
+     * @return 当前仍由驱动登记的语句数
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     private static int live(Connection raw) throws Exception {
         Field field = DB.class.getDeclaredField("stmts");
         field.setAccessible(true);
         return ((Set<?>) field.get(((SQLiteConnection) raw).getDatabase())).size();
     }
 
+    /**
+     * 插入一个配置项及四条带 ACK 的历史消息，供查询和回收测试使用。
+     *
+     * @param raw 用于准备数据的原始连接
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     private void seed(Connection raw) throws Exception {
         try (Statement statement = raw.createStatement()) {
             statement.executeUpdate("INSERT INTO item(application_name,[key]) VALUES ('app','key')");
@@ -141,6 +197,12 @@ public class SqliteStatementFailureTest {
         }
     }
 
+    /**
+     * 按参数选择要测试的存储操作，使其执行到指定的语句。
+     *
+     * @param storage 已装入连接代理的存储实例
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     private void runOperation(SqliteStorage storage) throws Exception {
         switch (method) {
             case "initAck":
@@ -170,6 +232,11 @@ public class SqliteStatementFailureTest {
         }
     }
 
+    /**
+     * 确认故障实际发生，检查未关闭语句数恢复到操作前的水平，并再次查询以验证连接可用。
+     *
+     * @throws Exception 测试准备或执行过程中发生异常
+     */
     @Test public void jdbcFailureDoesNotRetainRealStatementResources() throws Exception {
         SqliteStorage storage = new SqliteStorage(":memory:", method.equals("recycle") ? 2 : 10);
         Connection raw = storage.getConnection();
