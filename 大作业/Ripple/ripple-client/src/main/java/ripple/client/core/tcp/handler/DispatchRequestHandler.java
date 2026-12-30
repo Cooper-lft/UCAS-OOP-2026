@@ -16,9 +16,7 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import ripple.client.RippleClient;
-import ripple.client.helper.Api;
 import ripple.common.entity.AbstractMessage;
-import ripple.common.entity.ClientMetadata;
 import ripple.common.entity.Constants;
 import ripple.common.entity.DeleteMessage;
 import ripple.common.entity.IncrementalUpdateMessage;
@@ -32,11 +30,6 @@ import ripple.common.tcp.message.DispatchResponse;
 import java.net.InetSocketAddress;
 import java.text.SimpleDateFormat;
 import java.util.Date;
-import java.util.List;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class DispatchRequestHandler implements Handler {
     private static final Logger LOGGER = LoggerFactory.getLogger(DispatchRequestHandler.class);
@@ -75,6 +68,7 @@ public class DispatchRequestHandler implements Handler {
         SimpleDateFormat simpleDateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
 
 
+        boolean accepted = false;
         if (dispatchRequest.getOperationType().equals(Constants.MESSAGE_TYPE_UPDATE)) {
             LOGGER.info("[DispatchRequestHandler] [{}:{}<-->{}:{}] Receive DISPATCH request. UUID = {}, Client List Signature = {}, Message UUID = {}" +
                             ", Operation Type = {}, Application Name = {}, Key = {}, Value = {}, Last Update = {}" +
@@ -87,7 +81,7 @@ public class DispatchRequestHandler implements Handler {
             AbstractMessage msg = new UpdateMessage(dispatchRequest.getMessageUuid(), dispatchRequest.getApplicationName()
                     , dispatchRequest.getKey(), dispatchRequest.getValue(), dispatchRequest.getLastUpdate(), dispatchRequest.getLastUpdateServerId());
             this.applyMessage(msg);
-            this.dispatchMessage(dispatchRequest, msg);
+            accepted = this.dispatchMessage(channelHandlerContext.channel(), dispatchRequest, msg);
         } else if (dispatchRequest.getOperationType().equals(Constants.MESSAGE_TYPE_DELETE)) {
             LOGGER.info("[DispatchRequestHandler] [{}:{}<-->{}:{}] Receive DISPATCH request. UUID = {}, Client List Signature = {}, Message UUID = {}" +
                             ", Operation Type = {}, Application Name = {}, Key = {}, Last Update = {}" +
@@ -99,7 +93,7 @@ public class DispatchRequestHandler implements Handler {
             AbstractMessage msg = new DeleteMessage(dispatchRequest.getMessageUuid(), dispatchRequest.getApplicationName()
                     , dispatchRequest.getKey(), dispatchRequest.getLastUpdate(), dispatchRequest.getLastUpdateServerId());
             this.applyMessage(msg);
-            this.dispatchMessage(dispatchRequest, msg);
+            accepted = this.dispatchMessage(channelHandlerContext.channel(), dispatchRequest, msg);
         } else if (dispatchRequest.getOperationType().equals(Constants.MESSAGE_TYPE_INCREMENTAL_UPDATE)) {
             LOGGER.info("[DispatchRequestHandler] [{}:{}<-->{}:{}] Receive DISPATCH request. UUID = {}, Client List Signature = {}, Message UUID = {}" +
                             ", Operation Type = {}, Application Name = {}, Key = {}, Base Message UUID = {}" +
@@ -113,7 +107,7 @@ public class DispatchRequestHandler implements Handler {
                     , dispatchRequest.getKey(), dispatchRequest.getBaseMessageUuid(), dispatchRequest.getAtomicOperation()
                     , dispatchRequest.getValue(), dispatchRequest.getLastUpdate(), dispatchRequest.getLastUpdateServerId());
             this.applyMessage(msg);
-            this.dispatchMessage(dispatchRequest, msg);
+            accepted = this.dispatchMessage(channelHandlerContext.channel(), dispatchRequest, msg);
         }
 
         // For logging
@@ -132,42 +126,22 @@ public class DispatchRequestHandler implements Handler {
 
         DispatchResponse dispatchResponse = new DispatchResponse();
         dispatchResponse.setUuid(dispatchRequest.getUuid());
-        dispatchResponse.setSuccess(true);
+        dispatchResponse.setSuccess(accepted);
         LOGGER.info("[DispatchRequestHandler] [{}:{}<-->{}:{}] Send DISPATCH response. UUID = {}, Success = {}."
                 , localAddress.getHostString(), localAddress.getPort(), remoteAddress.getHostString()
                 , remoteAddress.getPort(), dispatchResponse.getUuid(), dispatchResponse.isSuccess());
         return dispatchResponse;
     }
 
-    private void dispatchMessage(DispatchRequest dispatchRequest, AbstractMessage msg) {
-        // Get client list and dispatch messages
-        List<ClientMetadata> clientList = this.getRippleClient().getClientListCache().get(dispatchRequest.getClientListSignature());
-        if (clientList == null) {
-            Channel channel = this.getRippleClient().findOrConnectToServer(dispatchRequest.getApplicationName(), dispatchRequest.getKey());
-            Api.getClientListAsync(channel, dispatchRequest.getClientListSignature());
-            // Double check
-            if (this.getRippleClient().getPendingMessages().get(dispatchRequest.getClientListSignature()) == null) {
-                synchronized (this.getRippleClient().getPendingMessages()) {
-                    if (this.getRippleClient().getPendingMessages().get(dispatchRequest.getClientListSignature()) == null) {
-                        this.getRippleClient().getPendingMessages().put(dispatchRequest.getClientListSignature(), new ConcurrentLinkedQueue<>());
-                    }
-                }
-            }
-            this.getRippleClient().getPendingMessages().get(dispatchRequest.getClientListSignature()).offer(msg);
-        } else {
-            ExecutorService pool = Executors.newFixedThreadPool(clientList.size());
-            for (ClientMetadata clientMetadata : clientList) {
-                Callable<Void> task = new Callable<Void>() {
-                    @Override
-                    public Void call() throws Exception {
-                        Channel channel = getRippleClient().findOrConnectToClient(clientMetadata);
-                        Api.syncAsync(channel, msg);
-                        return null;
-                    }
-                };
-                pool.submit(task);
-            }
-            pool.shutdown();
-        }
+    /**
+     * 把目标列表查询和消息发送交给本客户端的转发器。
+     *
+     * @param origin 发出转发请求的服务器连接
+     * @param request 包含目标列表标识的请求
+     * @param message 本次配置更新
+     * @return 消息已接收等待转发时返回 true
+     */
+    private boolean dispatchMessage(Channel origin, DispatchRequest request, AbstractMessage message) {
+        return this.getRippleClient().getForwarder().forward(origin, request.getClientListSignature(), message);
     }
 }

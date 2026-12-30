@@ -33,6 +33,7 @@ import ripple.client.core.HashingBasedSelector;
 import ripple.client.core.LoadBalancedSelector;
 import ripple.client.core.NodeSelector;
 import ripple.client.core.Worker;
+import ripple.client.core.ClientForwarder;
 import ripple.client.core.tcp.ClientChannelInitializer;
 import ripple.client.core.ui.AddConfigServlet;
 import ripple.client.core.ui.AddSubscriptionServlet;
@@ -101,6 +102,7 @@ public class RippleClient {
     private Map<NodeMetadata, Double> serverCpuUsage;
     private StringTable stringTable;
     private MessageBasedResolver resolver;
+    private volatile ClientForwarder forwarder;
 
     public RippleClient(List<NodeMetadata> nodeList, NodeSelector nodeSelector, String storageLocation, String address, String language) {
         this.setStorage(new SqliteStorage(storageLocation, 3));
@@ -113,6 +115,7 @@ public class RippleClient {
         this.setNodeSelector(nodeSelector);
         this.setClientListCache(new ClientListCache());
         this.setPendingMessages(new ConcurrentHashMap<>());
+        this.forwarder = this.createForwarder();
         this.setWorker(new Worker(this));
         this.setServerCpuUsage(new ConcurrentHashMap<>());
         this.setAddress(address);
@@ -486,12 +489,57 @@ public class RippleClient {
         return this.getServerConnections().get(nodeMetadata);
     }
 
+    /**
+     * 获取目标客户端的有效连接，断开后在工作线程上重新连接。
+     *
+     * @param clientMetadata 目标地址和端口
+     * @return 已建立的连接，连接失败时返回 null
+     */
     public Channel findOrConnectToClient(ClientMetadata clientMetadata) {
-        Channel channel = this.getClientConnections().get(clientMetadata);
-        if (channel == null) {
-            this.getClientConnections().put(clientMetadata, this.doConnect(clientMetadata.getAddress(), clientMetadata.getPort()));
+        Map<ClientMetadata, Channel> connections = this.getClientConnections();
+        Channel cached = connections.get(clientMetadata);
+        if (cached != null && cached.isActive()) {
+            return cached;
         }
-        return this.getClientConnections().get(clientMetadata);
+        if (cached != null) {
+            connections.remove(clientMetadata, cached);
+        }
+        Channel connected = this.doConnect(clientMetadata.getAddress(), clientMetadata.getPort());
+        if (connected == null || !connected.isActive()) {
+            return null;
+        }
+        while (true) {
+            Channel current = connections.putIfAbsent(clientMetadata, connected);
+            if (current == null || current == connected) {
+                connected.closeFuture().addListener(future -> connections.remove(clientMetadata, connected));
+                return connected;
+            }
+            if (current.isActive()) {
+                connected.close();
+                return current;
+            }
+            connections.remove(clientMetadata, current);
+        }
+    }
+
+    /**
+     * 取得当前客户端的转发器，供两条转发处理路径共同使用。
+     *
+     * @return 客户端当前的消息转发器
+     */
+    public ClientForwarder getForwarder() {
+        return this.forwarder;
+    }
+
+    /**
+     * 根据本进程的转发参数创建执行器。
+     *
+     * @return 尚未创建工作线程的转发器
+     */
+    private ClientForwarder createForwarder() {
+        return new ClientForwarder(this, Integer.getInteger("ripple.forwarding.workers", 8),
+                Integer.getInteger("ripple.forwarding.capacity", 256),
+                Boolean.getBoolean("ripple.forwarding.legacy"));
     }
 
     private Channel doConnect(String address, int port) {
@@ -513,6 +561,9 @@ public class RippleClient {
             });
             latch.await();
             return future.channel();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
         } catch (Exception exception) {
             exception.printStackTrace();
             return null;
@@ -524,6 +575,9 @@ public class RippleClient {
             return true;
         }
         try {
+            if (this.forwarder.isClosed()) {
+                this.forwarder = this.createForwarder();
+            }
             this.setConnectedNodes(new ArrayList<>());
             this.setBossGroup(new NioEventLoopGroup());
             this.setWorkerGroup(new NioEventLoopGroup());
@@ -576,6 +630,7 @@ public class RippleClient {
         if (!this.isRunning()) {
             return true;
         }
+        this.forwarder.close();
         try {
             this.getWorkingThread().interrupt();
             this.getServer().stop();

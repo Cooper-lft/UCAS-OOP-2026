@@ -3,6 +3,7 @@
 A flexible pub-sub system for large-scale clusters
 
 - [Ripple](#ripple)
+  - [课程扩展与启动参数](#课程扩展与启动参数)
   - [Quick start](#quick-start)
     - [Requirements](#requirements)
     - [Download the package](#download-the-package)
@@ -22,6 +23,61 @@ A flexible pub-sub system for large-scale clusters
     - [Creating clients](#creating-clients)
     - [Measuring the latency](#measuring-the-latency)
     - [Analyzing](#analyzing)
+
+## 课程扩展与启动参数
+
+在 [Ripple 原项目](https://github.com/ISCAS-SSG/Ripple) 的基础上，我们改动了三处资源管理逻辑。前两项随代码生效，第三项默认启用，可在启动客户端时调整。下方英文说明保留了原项目的用法。要使用这些扩展，请从当前仓库构建服务端和客户端，原项目的发布包不包含这些改动。
+
+### 三处改动
+
+1. **及时关闭 JDBC 语句和查询结果。** 原先部分 SQLite 操作结束后，数据库连接仍保留着已用完的语句。现在用 `try-with-resources` 管理语句和结果集，正常返回或抛出异常时都会关闭它们。多个操作仍可复用同一条数据库连接。可从 [SqliteItemService.java](ripple-common/src/main/java/ripple/common/storage/sqlite/SqliteItemService.java) 查看具体写法。
+2. **回收不再使用的 ACK 锁。** 同一配置的多次更新会产生不同的消息 UUID。原先即使数据库中的 ACK 记录已删除，锁表仍保留对应的锁。[AckLockManager](ripple-common/src/main/java/ripple/common/storage/sqlite/AckLockManager.java) 现在按 UUID 登记每次用锁请求，等待锁的线程也计入其中。最后一次登记取消后才移除映射，避免还有线程在等旧锁时，另一个线程为同一 UUID 创建新锁。这个过程不改变数据库中 ACK 记录的保留规则。
+3. **复用客户端转发线程。** 当服务端委托一个客户端把更新转发给其他订阅者时，原实现会临时创建线程池，线程数随目标数增加。现在每个客户端实例复用一个有界线程池。[ClientForwarder](ripple-client/src/main/java/ripple/client/core/ClientForwarder.java) 为消息处理器提供统一入口，[ForwardingTargetLists](ripple-client/src/main/java/ripple/client/core/ForwardingTargetLists.java) 管理目标列表和等待中的消息，[ForwardingExecutor](ripple-client/src/main/java/ripple/client/core/ForwardingExecutor.java) 负责安排发送任务和限制并发量。
+
+### 调整客户端转发参数
+
+以下参数由 [RippleClient](ripple-client/src/main/java/ripple/client/RippleClient.java) 在创建转发器时读取。省略参数就使用默认值。修改后重启相应客户端即可，无须改源码或重新编译。
+
+| JVM 系统属性 | 默认值 | 作用 |
+| --- | --- | --- |
+| `-Dripple.forwarding.workers` | `8` | 共享池最多创建多少个转发工作线程。线程按需创建，不包括 Netty 等其他线程。 |
+| `-Dripple.forwarding.capacity` | `256` | 同时设置两个独立的上限：最多排队 256 条消息，最多有 256 次目标发送尚未完成。 |
+| `-Dripple.forwarding.legacy` | `false` | 设为 `true` 可对照测试临时建池的做法。此时共享池的线程数和发送名额限制不生效，其他改动仍然保留。 |
+
+`workers` 和 `capacity` 都应填正整数。即使启用对照模式，传入零或负数也会导致转发器初始化失败。
+
+**容量怎么算？** 一条消息发给 200 个目标，只提交一个任务。工作线程向每个目标发送前申请一个名额。如果只剩 16 个名额，可以先用这 16 个，再等已有发送归还名额后继续。等待发生在转发工作线程中，接收消息的网络线程无须等待发送名额。
+
+- 当所有工作线程都忙且消息队列已满，提交新任务会失败，日志会出现 `Forwarding rejected: queue full or closed`。当前没有自动重试。增大容量可以容纳更多突发消息，也会增加内存开销。
+- 每个目标的本地写入完成或发送失败后，客户端归还对应名额。本地写入成功不能证明对方已经收到或保存消息。
+- 如果客户端还没拿到目标列表，消息会先等待。每个客户端最多暂存 256 条这样的消息，目标列表请求超时为 5 秒。这两个值写在 `ForwardingTargetLists` 中，调整 `capacity` 不会改变它们。
+
+### 启动示例
+
+**在 IntelliJ IDEA 中**，打开「运行 → 编辑配置」，选择客户端应用程序（如 Client-1），通过「修改选项 → 添加虚拟机选项」显示输入框。在已有虚拟机选项后追加以下内容，保留原来的地址、端口和数据库参数。请勿填入「程序实参」。
+
+```text
+-Dripple.forwarding.workers=4 -Dripple.forwarding.capacity=512
+```
+
+**在 PowerShell 中**，以下示例假设本机已有三个服务端，API 端口分别为 3001、3002、3003。在仓库根目录执行以下命令，构建并解压客户端，保留 JAR 旁的 `lib` 目录。
+
+```powershell
+mvn -DskipTests package
+New-Item -ItemType Directory -Force ripple-client/target/demo | Out-Null
+tar -xzf ripple-client/target/ripple-client-publish.tar.gz -C ripple-client/target/demo
+Set-Location ripple-client/target/demo
+```
+
+在解压目录中运行以下命令。示例使用 4 个工作线程和 512 个发送名额，仅用于演示如何改参数。若已有客户端占用 5001 或 6001，请先换用空闲端口和独立的数据库文件。
+
+```powershell
+java "-Dripple.forwarding.workers=4" "-Dripple.forwarding.capacity=512" "-Daddress=127.0.0.1" "-DapiPort=5001" "-DuiPort=6001" "-DstorageLocation=client-1.db" "-Dnodes=1:127.0.0.1:3001,2:127.0.0.1:3002,3:127.0.0.1:3003" "-DnodeSelector=loadbalance" -jar ripple-client.jar
+```
+
+客户端启动后可打开 [客户端管理页面](http://127.0.0.1:6001)。要切换到临时建池的对照模式，在 `-jar` 前加入 `"-Dripple.forwarding.legacy=true"` 并重新启动客户端。恢复默认设置时，删除三个以 `-Dripple.forwarding.` 开头的参数即可。
+
+三项扩展的测试程序、运行命令和实验说明见 [test/README.md](test/README.md)。
 
 ## Quick start
 
